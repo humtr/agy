@@ -52,6 +52,7 @@ require_file tests/doctor-color.sh
 require_file tests/metadata-fail-closed.sh
 require_file tests/obsolete-cleanup.sh
 require_file tests/launcher-auth-route.sh
+require_file tests/bionic-runtime-support.sh
 require_file tests/installed-runtime-isolation.sh
 require_file tests/raw-changed-rebuild.sh
 require_file tests/run-all.sh
@@ -64,6 +65,7 @@ require_executable tests/doctor-color.sh
 require_executable tests/metadata-fail-closed.sh
 require_executable tests/obsolete-cleanup.sh
 require_executable tests/launcher-auth-route.sh
+require_executable tests/bionic-runtime-support.sh
 require_executable tests/installed-runtime-isolation.sh
 require_executable tests/raw-changed-rebuild.sh
 require_executable tests/invariants.sh
@@ -103,6 +105,7 @@ require_grep 'tests/metadata-fail-closed\.sh' tests/run-all.sh 'metadata test in
 require_grep 'tests/obsolete-cleanup\.sh' tests/run-all.sh 'obsolete cleanup test in run-all'
 require_grep 'tests/installed-runtime-isolation\.sh' tests/run-all.sh 'installed runtime isolation test in run-all'
 require_grep 'tests/launcher-auth-route\.sh' tests/run-all.sh 'launcher-auth-route in run-all'
+require_grep 'tests/bionic-runtime-support\.sh' tests/run-all.sh 'bionic-runtime-support in run-all'
 require_grep 'tests/raw-changed-rebuild\.sh' tests/run-all.sh 'raw-changed-rebuild in run-all'
 require_grep 'tests/invariants\.sh' tests/run-all.sh 'invariants in run-all'
 reject_grep 'AGY_MANAGED_REPO_LIB' bin/install-runtime.sh docs 'managed shell must not source development checkout lib'

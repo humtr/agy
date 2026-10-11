@@ -248,6 +248,28 @@ def find_elf_section(data: bytearray, wanted_name: str) -> tuple[int | None, int
     return None, None
 
 
+def find_elf_interpreter(data: bytearray) -> str | None:
+    if data[:4] != b"\x7fELF" or len(data) < 64:
+        return None
+    ei_class = data[4]
+    if ei_class != 2:
+        return None
+    phoff = struct.unpack_from("<Q", data, 32)[0]
+    phentsize = struct.unpack_from("<H", data, 54)[0]
+    phnum = struct.unpack_from("<H", data, 56)[0]
+    for i in range(phnum):
+        off = phoff + i * phentsize
+        if off + 56 > len(data):
+            break
+        p_type = struct.unpack_from("<I", data, off)[0]
+        if p_type == 3:  # PT_INTERP
+            p_offset = struct.unpack_from("<Q", data, off + 8)[0]
+            p_filesz = struct.unpack_from("<Q", data, off + 32)[0]
+            if p_offset + p_filesz <= len(data):
+                return data[p_offset : p_offset + p_filesz].rstrip(b"\x00").decode("utf-8", errors="replace")
+    return None
+
+
 def allocator_counts(report: BuildReport) -> dict[str, int]:
     return {
         "range-window": report.bitfield_counts.get("range-window", 0),
@@ -351,7 +373,10 @@ def rewrite_resolver_path_compat(data: bytearray) -> int:
     return count
 
 
-def validate_report(report: BuildReport) -> None:
+def validate_report(report: BuildReport, is_bionic: bool = False) -> None:
+    if is_bionic:
+        return
+
     if report.total == 0:
         raise BuildError("no runtime rewrites applied", report)
 
@@ -382,15 +407,19 @@ def build_runtime(
     shutil.copyfile(src, tmp)
     data = bytearray(tmp.read_bytes())
 
+    interp = find_elf_interpreter(data)
+    is_bionic = interp in {"/system/bin/linker", "/system/bin/linker64"}
+
     section_lo, section_hi = find_elf_section(data, RUNTIME_SECTION)
     if section_lo is None or section_hi is None:
-        if not allow_broad_scan:
+        if not allow_broad_scan and not is_bionic:
             raise RuntimeError(
                 f"{RUNTIME_SECTION} section not found; fail-closed. "
                 "Use --allow-broad-scan for diagnostics."
             )
         lo, hi = 0, len(data)
-        print(f"{RUNTIME_SECTION} section not found; broad scan enabled by flag.")
+        if not is_bionic:
+            print(f"{RUNTIME_SECTION} section not found; broad scan enabled by flag.")
     else:
         lo, hi = section_lo, section_hi
         print(
@@ -398,10 +427,10 @@ def build_runtime(
         )
 
     report = BuildReport(
-        bitfield_counts=rewrite_bitfield_windows(data, lo, hi),
-        pair_counts=rewrite_word_pairs(data, lo, hi),
-        word_counts=rewrite_word_groups(data, lo, hi),
-        syscall_count=rewrite_syscall_compat(data, syscall_compat),
+        bitfield_counts={} if is_bionic else rewrite_bitfield_windows(data, lo, hi),
+        pair_counts={} if is_bionic else rewrite_word_pairs(data, lo, hi),
+        word_counts={} if is_bionic else rewrite_word_groups(data, lo, hi),
+        syscall_count=0 if is_bionic else rewrite_syscall_compat(data, syscall_compat),
         resolver_path_count=rewrite_resolver_path_compat(data),
         section_offset=section_lo,
         section_size=(section_hi - section_lo) if section_lo is not None and section_hi is not None else None,
@@ -410,12 +439,12 @@ def build_runtime(
         allocator_status="unknown",
         missing_required=[],
     )
-    profile, required, status, missing = classify_allocator_profile(report)
+    profile, required, status, missing = ("android-bionic", False, "not-required", []) if is_bionic else classify_allocator_profile(report)
     report.allocator_profile = profile
     report.allocator_required = required
     report.allocator_status = status
     report.missing_required = missing
-    validate_report(report)
+    validate_report(report, is_bionic=is_bionic)
 
     tmp.write_bytes(data)
     tmp.chmod(0o755)
@@ -456,7 +485,7 @@ def report_to_dict(report: BuildReport) -> dict:
         "missing_required": report.missing_required,
         "total": report.total,
         "required": {
-            "resolver_path_required": True,
+            "resolver_path_required": report.allocator_profile != "android-bionic",
         },
     }
 

@@ -1,9 +1,11 @@
 #define _GNU_SOURCE
 
+#include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +14,36 @@
 #define AGY_RESOLVER_FD 33
 
 static const char agy_managed_launcher_marker[] __attribute__((used)) = "agy termux managed launcher";
+
+static int is_bionic_elf(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    Elf64_Ehdr eh;
+    if (read(fd, &eh, sizeof(eh)) != sizeof(eh)) { close(fd); return 0; }
+    if (memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 || eh.e_ident[EI_CLASS] != ELFCLASS64) {
+        close(fd); return 0;
+    }
+    for (int i = 0; i < eh.e_phnum; i++) {
+        if (lseek(fd, eh.e_phoff + (off_t)(i * eh.e_phentsize), SEEK_SET) < 0) break;
+        Elf64_Phdr ph;
+        if (read(fd, &ph, sizeof(ph)) != sizeof(ph)) break;
+        if (ph.p_type == PT_INTERP) {
+            if (ph.p_filesz > 0 && ph.p_filesz < 512) {
+                char interp[512];
+                if (lseek(fd, (off_t)ph.p_offset, SEEK_SET) >= 0 &&
+                    read(fd, interp, ph.p_filesz) == (ssize_t)ph.p_filesz) {
+                    interp[ph.p_filesz] = '\0';
+                    close(fd);
+                    return strcmp(interp, "/system/bin/linker64") == 0 ||
+                           strcmp(interp, "/system/bin/linker") == 0;
+                }
+            }
+            break;
+        }
+    }
+    close(fd);
+    return 0;
+}
 
 static const char *env_or(const char *k, const char *d) {
     const char *v = getenv(k);
@@ -182,7 +214,39 @@ int main(int argc, char **argv) {
         fprintf(stderr, "agy-launcher: library path is too long\n");
         return 125;
     }
-    debug_log("loader path=%s runtime path=%s", loader_path, runtime_path);
+    int bionic = is_bionic_elf(runtime_path);
+    debug_log("loader path=%s runtime path=%s bionic=%d", loader_path, runtime_path, bionic);
+
+    if (bionic) {
+        if (access(runtime_path, X_OK) != 0) {
+            if (exec_managed_shell(bash_path, shell_path, argc, argv) < 0) {
+                fprintf(stderr, "agy-launcher: fallback failed after runtime check with %s: %s\n", runtime_path, strerror(errno));
+                return 127;
+            }
+            return 0;
+        }
+
+        eargc = argc + 2;
+        exec_argv = calloc((size_t)eargc, sizeof(char *));
+        if (!exec_argv) {
+            fprintf(stderr, "agy-launcher: allocation failed: %s\n", strerror(errno));
+            return 125;
+        }
+        exec_argv[0] = (char *)runtime_path;
+        exec_argv[1] = kill_switch_arg;
+        for (i = 1; i < argc; i++) {
+            exec_argv[i + 1] = (i == 1 && streq(argv[i], "version")) ? "--version" : argv[i];
+        }
+        exec_argv[argc + 1] = NULL;
+
+        debug_log("executing native bionic runtime: %s", runtime_path);
+        execv(runtime_path, exec_argv);
+        if (exec_managed_shell(bash_path, shell_path, argc, argv) < 0) {
+            fprintf(stderr, "agy-launcher: fallback failed after direct exec error with runtime %s: %s\n", runtime_path, strerror(errno));
+            return 127;
+        }
+        return 127;
+    }
 
     eargc = argc + 5;
     exec_argv = calloc((size_t)eargc, sizeof(char *));

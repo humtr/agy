@@ -16,6 +16,7 @@ tests/doctor-color.sh
 tests/metadata-fail-closed.sh
 tests/obsolete-cleanup.sh
 tests/launcher-auth-route.sh
+tests/bionic-runtime-support.sh
 tests/installed-runtime-isolation.sh
 tests/raw-changed-rebuild.sh
 tests/invariants.sh
@@ -40,6 +41,9 @@ bash tests/installed-runtime-isolation.sh
 
 printf 'run-all: launcher-auth-route\n'
 bash tests/launcher-auth-route.sh
+
+printf 'run-all: bionic-runtime-support\n'
+bash tests/bionic-runtime-support.sh
 
 printf 'run-all: raw-changed-rebuild\n'
 bash tests/raw-changed-rebuild.sh

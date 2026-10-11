@@ -39,7 +39,7 @@ AGY_RESOLVER_PROBE_HOST="${AGY_RESOLVER_PROBE_HOST:-oauth2.googleapis.com}"
 AGY_REPO_URL="${AGY_REPO_URL:-https://github.com/humtr/agy.git}"
 AGY_BRANCH="${AGY_BRANCH:-main}"
 AGY_MANAGED_LAUNCHER_MARKER="${AGY_MANAGED_LAUNCHER_MARKER:-agy termux managed launcher}"
-AGY_MANIFEST_URL="${AGY_MANIFEST_URL:-https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json}"
+AGY_MANIFEST_URL="${AGY_MANIFEST_URL:-https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/android_arm64.json}"
 AGY_UPSTREAM_UPDATE_DISABLED_BASE_URL="${AGY_UPSTREAM_UPDATE_DISABLED_BASE_URL:-http://127.0.0.1:9/disabled}"
 AGY_AUTO_UPDATE_TIMEOUT="${AGY_AUTO_UPDATE_TIMEOUT:-4}"
 AGY_DOWNLOAD_TIMEOUT="${AGY_DOWNLOAD_TIMEOUT:-120}"
@@ -1031,6 +1031,31 @@ print(b.count(b"/etc/resolv.conf"), b.count(b"/proc/self/fd/33"))
 PY
 }
 
+agy_is_bionic_binary() {
+    local bin="$1"
+    [ -f "$bin" ] || return 1
+    if command -v patchelf >/dev/null 2>&1; then
+        local interp
+        interp="$(patchelf --print-interpreter "$bin" 2>/dev/null || true)"
+        if [ "$interp" = "/system/bin/linker64" ] || [ "$interp" = "/system/bin/linker" ]; then
+            return 0
+        fi
+        if [ -n "$interp" ]; then
+            return 1
+        fi
+    fi
+    if command -v readelf >/dev/null 2>&1; then
+        if readelf -l "$bin" 2>/dev/null | grep -q '/system/bin/linker'; then
+            return 0
+        fi
+        return 1
+    fi
+    if strings "$bin" 2>/dev/null | grep -q '^/system/bin/linker'; then
+        return 0
+    fi
+    return 1
+}
+
 agy_runtime_command() {
     local cert_dir_env=()
     local runtime_env=()
@@ -1050,13 +1075,19 @@ agy_runtime_command() {
         GODEBUG="${GODEBUG:-netdns=go}" \
         SSL_CERT_FILE="$AGY_CERT_FILE" \
         "${cert_dir_env[@]}")
-    if ! agy_termux_resolver_ok; then
-        printf 'resolver source is unavailable: %s\n' "$AGY_RESOLV_CONF" >&2
-        return 66
+    if agy_is_bionic_binary "$executable"; then
+        "${runtime_env[@]}" "$executable" \
+            --release_base_url="$AGY_UPSTREAM_UPDATE_DISABLED_BASE_URL" "$@" \
+            33<"$AGY_RESOLV_CONF"
+    else
+        if ! agy_termux_resolver_ok; then
+            printf 'resolver source is unavailable: %s\n' "$AGY_RESOLV_CONF" >&2
+            return 66
+        fi
+        "${runtime_env[@]}" "$AGY_LOADER" --library-path "$AGY_GLIBC_LIB" "$executable" \
+            --release_base_url="$AGY_UPSTREAM_UPDATE_DISABLED_BASE_URL" "$@" \
+            33<"$AGY_RESOLV_CONF"
     fi
-    "${runtime_env[@]}" "$AGY_LOADER" --library-path "$AGY_GLIBC_LIB" "$executable" \
-        --release_base_url="$AGY_UPSTREAM_UPDATE_DISABLED_BASE_URL" "$@" \
-        33<"$AGY_RESOLV_CONF"
 }
 
 agy_run_patched() {
@@ -1671,9 +1702,11 @@ agy_build_runtime_candidate() {
     if ! python3 "$builder" "$raw_input" --output "$runtime_output" --report-json "$report_file" >"$log_file" 2>&1; then
         return 70
     fi
-    if command -v patchelf >/dev/null 2>&1; then
-        if ! patchelf --set-interpreter "$AGY_LOADER" "$runtime_output" >>"$log_file" 2>&1; then
-            return 71
+    if ! agy_is_bionic_binary "$runtime_output"; then
+        if command -v patchelf >/dev/null 2>&1; then
+            if ! patchelf --set-interpreter "$AGY_LOADER" "$runtime_output" >>"$log_file" 2>&1; then
+                return 71
+            fi
         fi
     fi
     chmod 755 "$runtime_output"
@@ -1807,7 +1840,9 @@ agy_wrapper_coherent() {
 agy_validate_patched() {
     [ -x "$AGY_PATCHED" ] || return 1
     if command -v patchelf >/dev/null 2>&1; then
-        [ "$(patchelf --print-interpreter "$AGY_PATCHED" 2>/dev/null)" = "$AGY_LOADER" ] || return 1
+        if ! agy_is_bionic_binary "$AGY_PATCHED"; then
+            [ "$(patchelf --print-interpreter "$AGY_PATCHED" 2>/dev/null)" = "$AGY_LOADER" ] || return 1
+        fi
     fi
     agy_run_candidate "$AGY_PATCHED" --version >/dev/null 2>&1
 }
@@ -1860,9 +1895,11 @@ agy_rebuild_runtime_unlocked() {
         printf 'Raw agy missing or not executable: %s\n' "$AGY_RAW" >&2
         return 1
     fi
-    if [ ! -x "$AGY_LOADER" ]; then
-        printf 'glibc loader missing: %s\n' "$AGY_LOADER" >&2
-        return 1
+    if ! agy_is_bionic_binary "$AGY_RAW"; then
+        if [ ! -x "$AGY_LOADER" ]; then
+            printf 'glibc loader missing: %s\n' "$AGY_LOADER" >&2
+            return 1
+        fi
     fi
     if [ ! -f "$AGY_CERT_FILE" ]; then
         printf 'Termux CA bundle missing: %s\n' "$AGY_CERT_FILE" >&2
@@ -1920,7 +1957,9 @@ agy_preflight() {
 
 agy_cheap_launch_guard() {
     [ -x "$AGY_PATCHED" ] || { printf 'patched runtime missing: %s\n' "$AGY_PATCHED" >&2; return 65; }
-    [ -x "$AGY_LOADER" ] || { printf 'loader missing: %s\n' "$AGY_LOADER" >&2; return 65; }
+    if ! agy_is_bionic_binary "$AGY_PATCHED"; then
+        [ -x "$AGY_LOADER" ] || { printf 'loader missing: %s\n' "$AGY_LOADER" >&2; return 65; }
+    fi
     [ -r "$AGY_RESOLV_CONF" ] || { printf 'resolver source unreadable: %s\n' "$AGY_RESOLV_CONF" >&2; return 66; }
     return 0
 }
@@ -2263,9 +2302,14 @@ def emit_manifest(url):
         return
     version = str(manifest.get("version", ""))
     platforms = manifest.get("platforms", {})
+    android_arm = platforms.get("android-arm", {})
     linux_arm = platforms.get("linux-arm", {})
-    raw_url = linux_arm.get("url", "") or manifest.get("url", "")
-    sha512 = linux_arm.get("sha512", "") or manifest.get("sha512", "")
+    if "android" in manifest_url:
+        raw_url = android_arm.get("url", "") or manifest.get("url", "") or linux_arm.get("url", "")
+        sha512 = android_arm.get("sha512", "") or manifest.get("sha512", "") or linux_arm.get("sha512", "")
+    else:
+        raw_url = linux_arm.get("url", "") or manifest.get("url", "") or android_arm.get("url", "")
+        sha512 = linux_arm.get("sha512", "") or manifest.get("sha512", "") or android_arm.get("sha512", "")
     if version and raw_url and sha512 and version not in seen:
         seen.add(version)
         rows.append((version, url, raw_url, sha512))
@@ -2286,7 +2330,7 @@ for _ in range(10):
         break
     for item in bucket.get("items", []):
         name = item.get("name", "")
-        m = re.match(r"antigravity-cli/([^/]+)/linux-arm/cli_linux_arm64\.tar\.gz$", name)
+        m = re.match(r"antigravity-cli/([^/]+)/(android-arm|linux-arm)/cli_(android|linux)_arm64\.tar\.gz$", name)
         if not m:
             continue
         version_build = m.group(1)
@@ -2408,7 +2452,14 @@ agy_update_broker_once() {
         return 73
     fi
 
-    if [ "$current" = "$latest" ] && [ -x "$AGY_RAW" ]; then
+    local same_abi=1
+    if [[ "$manifest_url" == *"android"* ]] && ! agy_is_bionic_binary "$AGY_RAW"; then
+        same_abi=0
+    elif [[ "$manifest_url" == *"linux"* ]] && agy_is_bionic_binary "$AGY_RAW"; then
+        same_abi=0
+    fi
+
+    if [ "$current" = "$latest" ] && [ -x "$AGY_RAW" ] && [ "$same_abi" -eq 1 ]; then
         agy_set_seen_upstream "$latest"
         agy_load_state
         agy_registry_bootstrap_from_current
@@ -2849,8 +2900,12 @@ agy_doctor() {
     agy_doctor_section "Runtime"
     [ -x "$AGY_RAW" ] && agy_doctor_ok "raw" "upstream binary exists: $AGY_RAW" && agy_doctor_path_detail "binary" "$AGY_RAW" || agy_doctor_fail "raw" "upstream binary missing: $AGY_RAW"
     [ -x "$AGY_PATCHED" ] && agy_doctor_ok "patched" "runtime exists: $AGY_PATCHED" && agy_doctor_path_detail "runtime" "$AGY_PATCHED" || agy_doctor_fail "patched" "runtime missing: $AGY_PATCHED"
+    if agy_is_bionic_binary "$AGY_PATCHED"; then
+        agy_doctor_ok "loader" "native Android runtime; glibc is not required"
+    else
     [ -x "$AGY_LOADER" ] && agy_doctor_ok "loader" "glibc loader exists: $AGY_LOADER" && agy_doctor_path_detail "loader" "$AGY_LOADER" || agy_doctor_fail "loader" "glibc loader missing: $AGY_LOADER"
     [ -d "$AGY_GLIBC_LIB" ] && agy_doctor_ok "glibc" "library dir exists: $AGY_GLIBC_LIB" && agy_doctor_path_detail "lib dir" "$AGY_GLIBC_LIB" || agy_doctor_fail "glibc" "library dir missing: $AGY_GLIBC_LIB"
+    fi
 
     agy_doctor_section "Environment"
     [ -f "$AGY_CERT_FILE" ] && agy_doctor_ok "ca" "bundle exists: $AGY_CERT_FILE" && agy_doctor_path_detail "bundle" "$AGY_CERT_FILE" || agy_doctor_fail "ca" "bundle missing: $AGY_CERT_FILE"
@@ -2875,14 +2930,22 @@ agy_doctor() {
 
     if command -v patchelf >/dev/null 2>&1 && [ -x "$AGY_PATCHED" ]; then
         interp="$(patchelf --print-interpreter "$AGY_PATCHED" 2>/dev/null || true)"
-        [ "$interp" = "$AGY_LOADER" ] && agy_doctor_ok "interpreter" "runtime interpreter matches loader" || agy_doctor_fail "interpreter" "runtime interpreter mismatch: ${interp:-unknown}"
+        if [ "$interp" = "/system/bin/linker64" ] || [ "$interp" = "/system/bin/linker" ]; then
+            agy_doctor_ok "interpreter" "runtime interpreter matches Android linker"
+        elif [ "$interp" = "$AGY_LOADER" ]; then
+            agy_doctor_ok "interpreter" "runtime interpreter matches loader"
+        else
+            agy_doctor_fail "interpreter" "runtime interpreter mismatch: ${interp:-unknown}"
+        fi
     else
         agy_doctor_warn "interpreter" 'patchelf unavailable or runtime missing; skipped interpreter check'
     fi
 
-    if [ -x "$AGY_PATCHED" ] && [ -x "$AGY_LOADER" ] && [ -r "$AGY_RESOLV_CONF" ]; then
-        patched_version="$(AGY_SKIP_AUTO_UPDATE=1 agy_run_candidate "$AGY_PATCHED" --version 2>/dev/null || true)"
-        [ -n "$patched_version" ] && agy_doctor_ok "start" "patched runtime starts: $patched_version" || agy_doctor_fail 'start' 'patched runtime --version failed'
+    if [ -x "$AGY_PATCHED" ] && [ -r "$AGY_RESOLV_CONF" ]; then
+        if agy_is_bionic_binary "$AGY_PATCHED" || [ -x "$AGY_LOADER" ]; then
+            patched_version="$(AGY_SKIP_AUTO_UPDATE=1 agy_run_candidate "$AGY_PATCHED" --version 2>/dev/null || true)"
+            [ -n "$patched_version" ] && agy_doctor_ok "start" "patched runtime starts: $patched_version" || agy_doctor_fail 'start' 'patched runtime --version failed'
+        fi
     fi
 
     agy_doctor_section "State"

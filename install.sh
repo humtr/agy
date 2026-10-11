@@ -21,7 +21,7 @@ if [ -z "${AGY_USE_CWD_SOURCE:-}" ]; then
         AGY_USE_CWD_SOURCE=0
     fi
 fi
-AGY_REQUIRED_PACKAGES="${AGY_REQUIRED_PACKAGES:-git curl python tar patchelf coreutils ca-certificates proot}"
+AGY_REQUIRED_PACKAGES="${AGY_REQUIRED_PACKAGES:-git curl python tar patchelf coreutils ca-certificates}"
 AGY_GLIBC_REPO_PACKAGE="${AGY_GLIBC_REPO_PACKAGE:-glibc-repo}"
 AGY_GLIBC_PACKAGES="${AGY_GLIBC_PACKAGES:-glibc glibc-runner}"
 AGY_LOG_PREFIX="agy setup"
@@ -116,7 +116,9 @@ main() {
     need_termux
     say 'checking'
     install_dependencies
-    check_glibc
+    case "${AGY_MANIFEST_URL:-android_arm64.json}" in
+        *linux*) check_glibc ;;
+    esac
     say 'fetching'
     prepare_repo
     say 'setting up'

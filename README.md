@@ -1,6 +1,6 @@
 # agy Termux runtime
 
-This repository installs the official Linux ARM64 Antigravity CLI (`agy`) for
+This repository installs the official Android ARM64 Antigravity CLI (`agy`) for
 Termux through a single public command at `$PREFIX/bin/agy`.
 
 ## Install
@@ -48,7 +48,11 @@ $PREFIX/bin/agy
 
 ## Rules
 
-- The raw official binary is never patched in place.
+- The raw official binary is never patched in place. Native Android/Bionic images
+  execute directly; their allocator and syscall instructions are not rewritten.
+  The resolver path, when present, uses the private inherited descriptor.
+  Explicit Linux manifest overrides retain the glibc compatibility path.
+  Default installation does not require glibc or proot.
 - The managed launcher lives at `$PREFIX/bin/agy`; no extra PATH shim is created.
 - No repo-pinned verified version file is shipped. The last successful bare
   `agy` runtime tuple is recorded locally after a normal exit.
