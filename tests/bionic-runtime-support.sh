@@ -68,6 +68,40 @@ cmp "$tmp/bionic_app" "$tmp/bionic_app.runtime" || fail 'native allocator/data b
 [ -x "$tmp/bionic_app.runtime" ] || fail 'bionic runtime output missing or not executable'
 agy_is_bionic_binary "$tmp/bionic_app.runtime" || fail 'bionic runtime output not recognized as bionic'
 
+# Verify build-runtime.py silences pre-init timezone log when pattern is present
+python3 - "$tmp/bionic_app" "$tmp/bionic_app_tz" <<'PY_TZ'
+import pathlib, struct, sys
+data = bytearray(pathlib.Path(sys.argv[1]).read_bytes())
+tz_str = b"Initialized Android local timezone to %s"
+str_off = len(data)
+data.extend(tz_str)
+while len(data) % 4 != 0:
+    data.append(0)
+page_off = str_off & 0xFFF
+str_len = len(tz_str)
+add_inst = 0x910000C6 | (page_off << 10)
+mov_inst = 0xD2800007 | (str_len << 5)
+bl_inst = 0x94000001
+data.extend(struct.pack('<IIIII', add_inst, mov_inst, 0xD503201F, 0xD503201F, bl_inst))
+pathlib.Path(sys.argv[2]).write_bytes(data)
+PY_TZ
+
+python3 "$ROOT_DIR/tools/build-runtime.py" "$tmp/bionic_app_tz" --output "$tmp/bionic_app_tz.runtime" --report-json "$tmp/tz-report.json" >"$tmp/build-tz.log" 2>&1 \
+    || { cat "$tmp/build-tz.log" >&2; fail 'build-runtime failed on bionic timezone sample'; }
+
+python3 - "$tmp/tz-report.json" "$tmp/bionic_app_tz.runtime" <<'PY_VERIFY'
+import json, struct, sys
+with open(sys.argv[1], "r", encoding="utf-8") as handle:
+    report = json.load(handle)
+if report.get("timezone_quiet_count") != 1:
+    raise SystemExit(f"expected timezone_quiet_count == 1, got {report}")
+with open(sys.argv[2], "rb") as handle:
+    data = handle.read()
+last_inst = struct.unpack_from("<I", data, len(data) - 4)[0]
+if last_inst != 0xD503201F:
+    raise SystemExit(f"expected bl rewritten to NOP, got {hex(last_inst)}")
+PY_VERIFY
+
 # Compile agy-launcher
 "$compiler" -O2 -Wall -Wextra -o "$tmp/agy-launcher" "$ROOT_DIR/tools/agy-launcher.c"
 

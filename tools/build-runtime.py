@@ -73,6 +73,7 @@ class BuildReport:
     allocator_required: bool
     allocator_status: str
     missing_required: list[str]
+    timezone_quiet_count: int = 0
 
     @property
     def total(self) -> int:
@@ -82,6 +83,7 @@ class BuildReport:
             + sum(self.word_counts.values())
             + self.syscall_count
             + self.resolver_path_count
+            + self.timezone_quiet_count
         )
 
 
@@ -373,6 +375,40 @@ def rewrite_resolver_path_compat(data: bytearray) -> int:
     return count
 
 
+TIMEZONE_PREINIT_TARGET = b"Initialized Android local timezone to %s"
+
+
+def rewrite_timezone_preinit_quiet(data: bytearray) -> int:
+    """Silence pre-init logging in server_zerog.go while preserving timezone initialization."""
+    str_offset = data.find(TIMEZONE_PREINIT_TARGET)
+    if str_offset == -1:
+        return 0
+
+    page_off = str_offset & 0xFFF
+    str_len = len(TIMEZONE_PREINIT_TARGET)
+
+    # ARM64: mov x7, #str_len (e.g. mov x7, #40 -> 0xd2800507)
+    mov_inst = 0xD2800007 | (str_len << 5)
+    mov_bytes = struct.pack("<I", mov_inst)
+    expected_add = 0x910000C6 | (page_off << 10)  # add x6, x6, #page_off
+
+    count = 0
+    pos = 0
+    while True:
+        pos = data.find(mov_bytes, pos)
+        if pos == -1:
+            break
+        if pos >= 4 and read_word(data, pos - 4) == expected_add:
+            bl_offset = pos + 12
+            if bl_offset + 4 <= len(data):
+                bl_inst = read_word(data, bl_offset)
+                if (bl_inst & 0xFC000000) == 0x94000000:  # ARM64 BL opcode
+                    write_word(data, bl_offset, 0xD503201F)  # NOP
+                    count += 1
+        pos += 4
+    return count
+
+
 def validate_report(report: BuildReport, is_bionic: bool = False) -> None:
     if is_bionic:
         return
@@ -438,6 +474,7 @@ def build_runtime(
         allocator_required=False,
         allocator_status="unknown",
         missing_required=[],
+        timezone_quiet_count=rewrite_timezone_preinit_quiet(data),
     )
     profile, required, status, missing = ("android-bionic", False, "not-required", []) if is_bionic else classify_allocator_profile(report)
     report.allocator_profile = profile
@@ -462,6 +499,7 @@ def print_report(report: BuildReport) -> None:
         print(f"  {name}: {count}")
     print(f"  {SYSCALL_COMPAT_RULE.name}: {report.syscall_count}")
     print(f"  resolver-path: {report.resolver_path_count}")
+    print(f"  timezone-quiet: {report.timezone_quiet_count}")
     print(f"  allocator-profile: {report.allocator_profile}")
     print(f"  allocator-required: {'yes' if report.allocator_required else 'no'}")
     print(
@@ -477,6 +515,7 @@ def report_to_dict(report: BuildReport) -> dict:
         "word_counts": report.word_counts,
         "syscall_count": report.syscall_count,
         "resolver_path_count": report.resolver_path_count,
+        "timezone_quiet_count": report.timezone_quiet_count,
         "section_offset": report.section_offset,
         "section_size": report.section_size,
         "allocator_profile": report.allocator_profile,
