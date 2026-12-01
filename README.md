@@ -21,7 +21,8 @@ and leaves existing profiles, sessions, and legacy files in place.
 
 | Command | Behavior |
 | --- | --- |
-| `agy`, `agy -p …`, `agy acp` | Run the official CLI. Its help lists all upstream commands and flags. |
+| `agy` | Open the official CLI. Interactive launches use fullscreen mouse tracking if tmux is installed. |
+| `agy -p …`, `agy acp` | Run the official headless CLI or ACP server directly. |
 | `agy update` | Run the official CLI updater. |
 | `agy setup` | Refresh the Termux launcher and install the official CLI if missing. |
 | `agy profile [NAME]` | List/select profiles or open an existing named profile. |

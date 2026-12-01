@@ -17,6 +17,16 @@ Configuration and sessions already in those profile homes are reused.
 Ordinary invocation inherits the shell's home and environment.
 `agy update` uses the default home for the shared installation.
 
+## Fullscreen mouse support
+
+With tmux installed, `agy` and `agy profile NAME` open the official CLI
+fullscreen by default in interactive Termux terminals. A dedicated tmux
+server enables the button-event mouse mode (DECSET 1002) supported by Termux.
+It retains the current working directory and keeps the user's tmux
+configuration and sessions separate. Set `AGY_MOUSE=0` to use normal
+terminal rendering for a launch. Upstream subcommands and flags, including
+headless mode and ACP, go directly to the CLI.
+
 ## Timezone and startup message
 
 The launcher inherits a nonempty `TZ` or reads Android's system timezone.

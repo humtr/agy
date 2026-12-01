@@ -12,7 +12,7 @@ export HOME="$scratch/home"
 export PREFIX="$scratch/prefix"
 export PATH="$scratch/bin:$PATH"
 export AGY_USE_CWD_SOURCE=1
-unset AGY_PROFILE_ROOT AGY_PROFILE_HOME AGY_SHOW_STARTUP_TIMEZONE
+unset AGY_PROFILE_ROOT AGY_PROFILE_HOME AGY_SHOW_STARTUP_TIMEZONE AGY_MOUSE
 
 mkdir -p "$HOME/.agy-profiles/primary" "$PREFIX/bin" "$scratch/bin"
 launcher="$PREFIX/bin/agy"
@@ -104,6 +104,66 @@ if "$launcher" profile ../primary; then
     exit 1
 fi
 [[ $(AGY_PROFILE_HOME="$HOME/.agy-profiles/primary" "$launcher" update) == "upstream update in $HOME" ]]
+
+{
+    printf '#!%s\n' "$(command -v bash)"
+    cat <<'SH'
+set -euo pipefail
+[[ -z ${TMUX:-} && -z ${TMUX_PANE:-} ]]
+[[ $1 == -L && $2 == agy-mouse-* && $3 == -f && $4 == /dev/null ]]
+shift 4
+[[ $1 == new-session && $5 == ';' && $6 == set-option && $7 == -g && $8 == mouse && $9 == on ]]
+[[ ${14} == off && ${19} == None ]]
+printf 'tmux mouse on\n'
+exec "$2" "$3" "$4"
+SH
+} >"$scratch/bin/tmux"
+chmod +x "$scratch/bin/tmux"
+python3 - "$launcher" <<'PY'
+import errno
+import os
+import pty
+import subprocess
+import sys
+from pathlib import Path
+
+launcher = sys.argv[1]
+env = dict(os.environ, TMUX="/other/session,1,0", TMUX_PANE="%1")
+
+def terminal_run(*args, **overrides):
+    master, slave = pty.openpty()
+    with subprocess.Popen(
+        [launcher, *args], stdin=slave, stdout=slave, stderr=slave,
+        env={**env, **overrides},
+    ) as process:
+        os.close(slave)
+        try:
+            assert process.wait(timeout=5) == 0
+            response = bytearray()
+            while True:
+                block = os.read(master, 4096)
+                if not block:
+                    break
+                response.extend(block)
+        except OSError as error:
+            if error.errno != errno.EIO:
+                raise
+        finally:
+            if process.poll() is None:
+                process.kill()
+            os.close(master)
+    return response.decode()
+
+default = terminal_run()
+assert "tmux mouse on" in default and 'arg=<{"altScreenMode":"always"}>' in default
+profile = terminal_run("profile", "primary")
+assert "tmux mouse on" in profile and f"home={Path.home() / '.agy-profiles/primary'}" in profile
+assert "tmux mouse on" not in terminal_run(AGY_MOUSE="0")
+headless = terminal_run("-p", "test")
+assert "tmux mouse on" not in headless and "arg=<-p>" in headless
+noninteractive = subprocess.check_output([launcher], stdin=subprocess.DEVNULL, env=env, text=True)
+assert "tmux mouse on" not in noninteractive
+PY
 
 # Running setup again keeps the official file and still rejects another owner's launcher.
 manifest "$(printf '%0128d' 0)"

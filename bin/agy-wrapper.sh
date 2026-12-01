@@ -61,6 +61,22 @@ apply_profile() {
     export XDG_STATE_HOME="$directory/.local/state"
 }
 
+run_user_cli() {
+    if [[ -n ${AGY_PROFILE_HOME:-} ]]; then
+        apply_profile "$AGY_PROFILE_HOME"
+    fi
+    run_official "$@"
+}
+
+run_interactive() {
+    if [[ ${AGY_MOUSE:-1} != 0 && -t 0 && -t 1 ]] && command -v tmux >/dev/null; then
+        exec env -u TMUX -u TMUX_PANE tmux -L "agy-mouse-$$-$RANDOM" -f /dev/null \
+            new-session "$0" --settings '{"altScreenMode":"always"}' \; \
+            set-option -g mouse on \; set-option -g status off \; set-option -g prefix None
+    fi
+    run_user_cli
+}
+
 read_profile_choice() {
     local count="$1" first rest=''
     printf 'profile> ' >&2
@@ -105,8 +121,9 @@ select_profile() {
         fi
     fi
     valid_profile_name "$name" || usage_error 'agy profile: invalid profile name'
-    apply_profile "$profile_root/$name"
-    run_official
+    directory="$profile_root/$name"
+    [[ -d "$directory" ]] || usage_error "agy profile: directory not found: $directory"
+    AGY_PROFILE_HOME="$directory" run_interactive
 }
 
 show_version() {
@@ -150,9 +167,9 @@ case "${1:-}" in
         run_official "$@"
         ;;
     *)
-        if [[ -n ${AGY_PROFILE_HOME:-} ]]; then
-            apply_profile "$AGY_PROFILE_HOME"
+        if [[ $# == 0 ]]; then
+            run_interactive
         fi
-        run_official "$@"
+        run_user_cli "$@"
         ;;
 esac
